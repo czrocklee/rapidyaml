@@ -62,50 +62,125 @@ void emit_scalar_plain_(Emitter *em, csubstr s, typename Emitter::indent_type il
 }
 
 
+// Whether any of the 16 bytes at p may need escaping in a
+// double-quoted scalar: C0 controls, '"', '\\', DEL, and the UTF-8
+// lead bytes (0xC2, 0xE2, 0xEF) of the other code points escaped by
+// emit_scalar_dquo_(). Accumulates without branching so that
+// compilers can vectorize the loop.
+C4_ALWAYS_INLINE bool dquo_chunk_needs_check_(const char *p) noexcept
+{
+    uint8_t hit = 0;
+    for(size_t k = 0; k < 16u; ++k)
+    {
+        const uint8_t b = static_cast<uint8_t>(p[k]);
+        const uint8_t c0 = static_cast<uint8_t>(b < UINT8_C(0x20));
+        const uint8_t quo = static_cast<uint8_t>(b == UINT8_C('"'));
+        const uint8_t bsl = static_cast<uint8_t>(b == UINT8_C('\\'));
+        const uint8_t del = static_cast<uint8_t>(b == UINT8_C(0x7f));
+        const uint8_t c2e2 = static_cast<uint8_t>((static_cast<unsigned>(b) | 0x20u) == 0xe2u);
+        const uint8_t ef = static_cast<uint8_t>(b == UINT8_C(0xef));
+        hit = static_cast<uint8_t>(hit + c0 + quo + bsl + del + c2e2 + ef);
+    }
+    return hit != 0;
+}
+
 template<class Emitter>
 void emit_scalar_dquo_(Emitter *em, csubstr s)
 {
+    static constexpr const char hexdigits[] = "0123456789ABCDEF";
+    char hexesc[4] = {'\\', 'x', '0', '0'};
     size_t pos = 0; // tracks the last character that was already written
+    size_t i = 0;
     em->write_('"');
-    for(size_t i = 0; i < s.len; ++i)
+    while(i < s.len)
     {
-        const char curr = s.str[i];
-        switch(curr) // NOLINT
+        while(i + 16u <= s.len && !dquo_chunk_needs_check_(s.str + i))
+            i += 16u;
+        const size_t end = (i + 16u <= s.len) ? (i + 16u) : s.len;
+        for(; i < end; ++i)
         {
-        case '"':
-        case '\\':
-        {
-            csubstr sub = s.range(pos, i);
-            em->write_(sub);  // write everything up to (excluding) this char
-            em->write_('\\'); // write the escape
-            em->write_(curr); // write the char
-            pos = i+1;
-            break;
-        }
-        case '\n':
-        {
-            csubstr sub = s.range(pos, i);
-            em->write_(sub);   // write everything up to (excluding) this char
-            em->write_("\\n"); // write the escape
-            pos = i+1;
-            break;
-        }
-        case '\r':
-        {
-            csubstr sub = s.range(pos, i);
-            em->write_(sub);  // write everything up to (excluding) this char
-            em->write_("\\r"); // write the escaped char
-            pos = i+1;
-            break;
-        }
-        case '\b':
-        {
-            csubstr sub = s.range(pos, i);
-            em->write_(sub);  // write everything up to (excluding) this char
-            em->write_("\\b"); // write the escaped char
-            pos = i+1;
-            break;
-        }
+            const uint8_t curr = static_cast<uint8_t>(s.str[i]);
+            if C4_LIKELY(curr >= UINT8_C(0x20) && curr < UINT8_C(0x7f) && curr != '"' && curr != '\\')
+                continue;
+            // YAML 1.2.2 section 5.1 requires characters outside
+            // c-printable to be escaped on output. NEL, LS and PS are
+            // line breaks for YAML 1.1 parsers; the BOM should be
+            // escaped as per section 5.2.
+            csubstr esc = {};
+            size_t width = 1; // number of bytes replaced by esc
+            switch(curr)
+            {
+            case '"': esc = "\\\""; break;
+            case '\\': esc = "\\\\"; break;
+            case '\n': esc = "\\n"; break;
+            case '\r': esc = "\\r"; break;
+            case '\t': break;
+            case '\0': esc = "\\0"; break;
+            case '\a': esc = "\\a"; break;
+            case '\b': esc = "\\b"; break;
+            case '\v': esc = "\\v"; break;
+            case '\f': esc = "\\f"; break;
+            case UINT8_C(0x1b): esc = "\\e"; break;
+            case UINT8_C(0xc2): // U+0080..U+009F
+                if(i + 1 < s.len)
+                {
+                    const uint8_t next = static_cast<uint8_t>(s.str[i + 1]);
+                    if(next == UINT8_C(0x85))
+                    {
+                        esc = "\\N";
+                        width = 2;
+                    }
+                    else if(next >= UINT8_C(0x80) && next <= UINT8_C(0x9f))
+                    {
+                        hexesc[2] = hexdigits[next >> 4u];
+                        hexesc[3] = hexdigits[next & 0xfu];
+                        esc = csubstr(hexesc, sizeof(hexesc));
+                        width = 2;
+                    }
+                }
+                break;
+            case UINT8_C(0xe2): // U+2028, U+2029
+                if(i + 2 < s.len && static_cast<uint8_t>(s.str[i + 1]) == UINT8_C(0x80))
+                {
+                    const uint8_t last = static_cast<uint8_t>(s.str[i + 2]);
+                    if(last == UINT8_C(0xa8) || last == UINT8_C(0xa9))
+                    {
+                        esc = (last == UINT8_C(0xa8)) ? csubstr("\\L") : csubstr("\\P");
+                        width = 3;
+                    }
+                }
+                break;
+            case UINT8_C(0xef): // U+FEFF, U+FFFE, U+FFFF
+                if(i + 2 < s.len)
+                {
+                    const uint8_t mid = static_cast<uint8_t>(s.str[i + 1]);
+                    const uint8_t last = static_cast<uint8_t>(s.str[i + 2]);
+                    if(mid == UINT8_C(0xbb) && last == UINT8_C(0xbf))
+                        esc = "\\uFEFF";
+                    else if(mid == UINT8_C(0xbf) && last == UINT8_C(0xbe))
+                        esc = "\\uFFFE";
+                    else if(mid == UINT8_C(0xbf) && last == UINT8_C(0xbf))
+                        esc = "\\uFFFF";
+                    if(esc.len)
+                        width = 3;
+                }
+                break;
+            default: // other C0 controls and DEL
+                if(curr < UINT8_C(0x20) || curr == UINT8_C(0x7f))
+                {
+                    hexesc[2] = hexdigits[curr >> 4u];
+                    hexesc[3] = hexdigits[curr & 0xfu];
+                    esc = csubstr(hexesc, sizeof(hexesc));
+                }
+                break;
+            }
+            if(esc.len)
+            {
+                em->write_(s.range(pos, i)); // write everything up to (excluding) this char
+                em->write_(esc);
+                i += width - 1;
+                pos = i + 1;
+            }
         }
     }
     // write remaining characters at the end of the string

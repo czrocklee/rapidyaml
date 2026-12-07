@@ -69,6 +69,22 @@ const scalar_style_spec scalars[] = {
     __("a\n b", D, D, D), _("a\n\tb", D, D, D), _("a\n\n b", D, D, D),
     __("a \nb", D, D, D), _("a\t\nb", D, D, D), _("a \n", D, D, D),
     __(">a\n b", D, D, D), _("- a\n b", D, D, D), _("#a \nb", D, D, D),
+    // non-printable / control characters, BOM, and YAML 1.1 line breaks
+    ___(csubstr("a\0b", 3), D, D, D),
+    __("a\x01""b", D, D, D), _("a\a""b", D, D, D), _("a\b""b", D, D, D),
+    __("a\v""b", D, D, D), _("a\f""b", D, D, D), _("a\x1b""b", D, D, D), _("a\x1f""b", D, D, D),
+    __("a\x7f""b", D, D, D),
+    __("a\xc2\x80""b", D, D, D), _("a\xc2\x85""b", D, D, D), _("a\xc2\x9f""b", D, D, D),
+    __("a\xe2\x80\xa8""b", D, D, D), _("a\xe2\x80\xa9""b", D, D, D),
+    __("a\xef\xbb\xbf""b", D, D, D), _("a\xef\xbf\xbe""b", D, D, D), _("a\xef\xbf\xbf""b", D, D, D),
+    // printable UTF-8 boundaries that must remain plain
+    __("a\tb", P, P, D),
+    __("a\xc2\xa0""b", P, P, D),
+    __("a\xe2\x80\x94""b", P, P, D),
+    __("a\xe2\x9c\x85""b", P, P, D),
+    __("a\xef\xbb\xbe""b", P, P, D),
+    __("a\xef\xbf\xbd""b", P, P, D),
+    __("a\xef\xa4\x80""b", P, P, D),
     // numbers
     __("0", P, P, P), _("00", P, P, D), _("000", P, P, D),
     __("1", P, P, P), _("01", P, P, D), _("001", P, P, D),
@@ -294,6 +310,13 @@ void test_plain_valid(scalar_style_spec const& p, bool flow, cspan<csubstr> case
     }
 }
 
+// \L (U+2028) and \P (U+2029) expand from 2 bytes to 3 bytes on decode,
+// so the parser stores those scalars in the arena (setting ievt::AREN).
+bool scalar_expands_on_decode(csubstr s) noexcept
+{
+    return s.find("\xe2\x80\xa8") != npos || s.find("\xe2\x80\xa9") != npos;
+}
+
 substr erase(substr buf, char c)
 {
     size_t len = 0;
@@ -475,9 +498,10 @@ void test_scalar_roundtrip_on_seq(scalar_style_spec const& p, NodeType seq_style
                 evt_size pos = 3 + i * 3;
                 evt_bits evt = ints.evts.ptr[pos];
                 evt_bits expected_bits = to_ievt(expected_style);
+                const evt_bits aren_bit = scalar_expands_on_decode(scalar) ? ievt::AREN : 0;
                 RYML_TRACE_FMT("pos={} evt={}", pos, evt);
                 ASSERT_EQ(evt & ievt::SCLR, ievt::SCLR);
-                EXPECT_EQ(evt & ~(ievt::KEY_|ievt::VAL_|ievt::SCLR|ievt::PEX2), expected_bits);
+                EXPECT_EQ(evt & ~(ievt::KEY_|ievt::VAL_|ievt::SCLR|ievt::PEX2), expected_bits | aren_bit);
                 SCOPED_CALL(compare_scalar, (scalar, ints.getstr(pos)));
             }
         };
@@ -574,7 +598,8 @@ void test_scalar_roundtrip_on_map(scalar_style_spec const& p,
                 ASSERT_EQ(evt & (key_or_val|ievt::SCLR), key_or_val|ievt::SCLR);
                 if(use_scalar)
                 {
-                    EXPECT_EQ(evt & ~(key_or_val|ievt::SCLR|ievt::PEX2), expected_bits);
+                    const evt_bits aren_bit = scalar_expands_on_decode(scalar) ? ievt::AREN : 0;
+                    EXPECT_EQ(evt & ~(key_or_val|ievt::SCLR|ievt::PEX2), expected_bits | aren_bit);
                 }
                 else
                 {

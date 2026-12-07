@@ -1,5 +1,6 @@
 #include "./test_lib/test_utils.hpp"
 #include "./test_lib/test_helpers_tree.hpp"
+#include "./test_lib/tree_and_ints.hpp"
 #ifndef RYML_SINGLE_HEADER
 #include <c4/yml/parse_engine.def.hpp>
 #include <c4/yml/emit.hpp>
@@ -925,6 +926,227 @@ TEST(double_quoted, github253)
         EXPECT_EQ(s, "s: \"t\\rt\"\n");
         Tree tree2 = parse_in_arena(to_csubstr(s));
         EXPECT_EQ(tree2["s"].val(), tree["s"].val());
+    }
+}
+
+TEST(double_quoted, emit_control_and_nonprintable_chars)
+{
+    // Verify every C0 control character U+0000..U+001F in double-quoted YAML
+    const char *c0_esc[32] = {
+        "\\0",   "\\x01", "\\x02", "\\x03",
+        "\\x04", "\\x05", "\\x06", "\\a",
+        "\\b",   "\t",    "\\n",   "\\v",
+        "\\f",   "\\r",   "\\x0E", "\\x0F",
+        "\\x10", "\\x11", "\\x12", "\\x13",
+        "\\x14", "\\x15", "\\x16", "\\x17",
+        "\\x18", "\\x19", "\\x1A", "\\e",
+        "\\x1C", "\\x1D", "\\x1E", "\\x1F",
+    };
+    for(unsigned cp = 0; cp < 32u; ++cp)
+    {
+        RYML_TRACE_FMT("cp={} ({})", cp, c0_esc[cp]);
+        const char ch = static_cast<char>(cp);
+        const std::string key_str = std::string("k") + ch + "z";
+        const std::string val_str = std::string("a") + ch + "b";
+        const std::string exp_key = std::string("\"k") + c0_esc[cp] + "z\"";
+        const std::string exp_val = std::string("\"a") + c0_esc[cp] + "b\"";
+
+        // Block map with explicit DQUO
+        {
+            Tree t;
+            t.rootref().set_map(BLOCK);
+            NodeRef c = t.rootref().append_child();
+            c.set_key(to_csubstr(key_str), KEY_DQUO);
+            c.set_val(to_csubstr(val_str), VAL_DQUO);
+            const std::string expected = exp_key + ": " + exp_val + "\n";
+            test_emit_yaml_same_ints_(t, expected);
+
+            Tree rt = parse_in_arena(to_csubstr(expected));
+            ASSERT_EQ(rt.rootref().num_children(), 1u);
+            EXPECT_EQ(rt.rootref().first_child().key(), to_csubstr(key_str));
+            EXPECT_EQ(rt.rootref().first_child().val(), to_csubstr(val_str));
+        }
+        // Flow map with auto-selected style (for non-TAB/LF control chars)
+        if(cp != 0x09u && cp != 0x0au && cp != 0x0du)
+        {
+            Tree t;
+            t.rootref().set_map(FLOW_SL);
+            NodeRef c = t.rootref().append_child();
+            c.set_key(to_csubstr(key_str));
+            c.set_val(to_csubstr(val_str));
+            const std::string expected = "{" + exp_key + ": " + exp_val + "}";
+            test_emit_yaml_same_ints_(t, expected);
+
+            Tree rt = parse_in_arena(to_csubstr(expected));
+            ASSERT_EQ(rt.rootref().num_children(), 1u);
+            EXPECT_EQ(rt.rootref().first_child().key(), to_csubstr(key_str));
+            EXPECT_EQ(rt.rootref().first_child().val(), to_csubstr(val_str));
+        }
+    }
+
+    // DEL (U+007F) and all C1 control characters U+0080..U+009F (including NEL -> \N)
+    {
+        auto check_kv = [](std::string const& raw, std::string const& esc){
+            RYML_TRACE_FMT("esc={}", esc);
+            const std::string key_str = "k" + raw + "z";
+            const std::string val_str = "a" + raw + "b";
+            const std::string exp_block = "\"k" + esc + "z\": \"a" + esc + "b\"\n";
+            const std::string exp_flow = "{\"k" + esc + "z\": \"a" + esc + "b\"}";
+
+            Tree tb;
+            tb.rootref().set_map(BLOCK);
+            NodeRef cb = tb.rootref().append_child();
+            cb.set_key(to_csubstr(key_str));
+            cb.set_val(to_csubstr(val_str));
+            test_emit_yaml_same_ints_(tb, exp_block);
+            Tree rtb = parse_in_arena(to_csubstr(exp_block));
+            EXPECT_EQ(rtb.rootref().first_child().key(), to_csubstr(key_str));
+            EXPECT_EQ(rtb.rootref().first_child().val(), to_csubstr(val_str));
+
+            Tree tf;
+            tf.rootref().set_map(FLOW_SL);
+            NodeRef cf = tf.rootref().append_child();
+            cf.set_key(to_csubstr(key_str));
+            cf.set_val(to_csubstr(val_str));
+            test_emit_yaml_same_ints_(tf, exp_flow);
+            Tree rtf = parse_in_arena(to_csubstr(exp_flow));
+            EXPECT_EQ(rtf.rootref().first_child().key(), to_csubstr(key_str));
+            EXPECT_EQ(rtf.rootref().first_child().val(), to_csubstr(val_str));
+        };
+
+        check_kv(std::string(1, '\x7f'), "\\x7F");
+
+        static constexpr const char hex[] = "0123456789ABCDEF";
+        for(unsigned cp = 0x80u; cp <= 0x9fu; ++cp)
+        {
+            std::string utf8;
+            utf8.push_back(static_cast<char>(0xc2u));
+            utf8.push_back(static_cast<char>(cp));
+            std::string esc = (cp == 0x85u)
+                ? std::string("\\N")
+                : (std::string("\\x") + hex[cp >> 4u] + hex[cp & 0x0fu]);
+            check_kv(utf8, esc);
+        }
+
+        // YAML 1.1 line/paragraph separators, BOM, and BMP non-characters
+        check_kv("\xe2\x80\xa8", "\\L");
+        check_kv("\xe2\x80\xa9", "\\P");
+        check_kv("\xef\xbb\xbf", "\\uFEFF");
+        check_kv("\xef\xbf\xbe", "\\uFFFE");
+        check_kv("\xef\xbf\xbf", "\\uFFFF");
+    }
+
+    // Consecutive multi-byte escapes and boundary positions (start/end of scalar)
+    {
+        const char raw_arr[] = "\x00\x7f\xc2\x80\xc2\x85\xe2\x80\xa8\xe2\x80\xa9\xef\xbb\xbf\xef\xbf\xbe\xef\xbf\xbf";
+        const csubstr raw(raw_arr, sizeof(raw_arr) - 1);
+        const std::string expected = "\"\\0\\x7F\\x80\\N\\L\\P\\uFEFF\\uFFFE\\uFFFF\"\n";
+        Tree t;
+        t.rootref().set_val(raw);
+        test_emit_yaml_same_ints_(t, expected);
+        Tree rt = parse_in_arena(to_csubstr(expected));
+        EXPECT_EQ(rt.rootref().val(), raw);
+    }
+
+    // Root scalar starting with BOM (U+FEFF): unescaped BOM at stream start would be stripped on reparse
+    {
+        const std::string raw = "\xef\xbb\xbf""hello";
+        const std::string expected = "\"\\uFEFFhello\"\n";
+        Tree t;
+        t.rootref().set_val(to_csubstr(raw));
+        test_emit_yaml_same_ints_(t, expected);
+        Tree rt = parse_in_arena(to_csubstr(expected));
+        EXPECT_EQ(rt.rootref().val(), to_csubstr(raw));
+    }
+
+    // Single-character control scalars, NEL/LS/PS followed by space, and 16/32-byte chunk-boundary straddling
+    {
+        struct BoundaryCase { csubstr raw; const char *expected; };
+        const char nul1[] = "\x00";
+        const BoundaryCase cases[] = {
+            {csubstr(nul1, 1),                      "\"\\0\"\n"},
+            {csubstr("\x01"),                       "\"\\x01\"\n"},
+            {csubstr("\x7f"),                       "\"\\x7F\"\n"},
+            {csubstr("a\xc2\x85 b"),                "\"a\\N b\"\n"},
+            {csubstr("a\xe2\x80\xa8 b"),            "\"a\\L b\"\n"},
+            {csubstr("a\xe2\x80\xa9 b"),            "\"a\\P b\"\n"},
+            // straddles 16-byte (dquo) chunk boundary at offset 15..17
+            {csubstr("0123456789abcde\xe2\x80\xa8""z"),
+                                                    "\"0123456789abcde\\Lz\"\n"},
+            // straddles 32-byte (scalar_style_query_squo) chunk boundary at offset 31..33
+            {csubstr("0123456789abcdef0123456789abcde\xe2\x80\xa8""z"),
+                                                    "\"0123456789abcdef0123456789abcde\\Lz\"\n"},
+            {csubstr("0123456789abcdef0123456789abcde\xc2\x85""z"),
+                                                    "\"0123456789abcdef0123456789abcde\\Nz\"\n"},
+            // control byte immediately after a full 32-byte clean chunk
+            {csubstr("0123456789abcdef0123456789abcdef\x01""z"),
+                                                    "\"0123456789abcdef0123456789abcdef\\x01z\"\n"},
+            // >32 bytes of multi-byte UTF-8 followed by a control byte in the tail
+            {csubstr("\xe4\xb8\xad\xe6\x96\x87\xe6\xb5\x8b\xe8\xaf\x95"
+                     "\xe4\xb8\xad\xe6\x96\x87\xe6\xb5\x8b\xe8\xaf\x95"
+                     "\xe4\xb8\xad\xe6\x96\x87\xe6\xb5\x8b\xe8\xaf\x95\x01""end"),
+                                                    "\"\xe4\xb8\xad\xe6\x96\x87\xe6\xb5\x8b\xe8\xaf\x95"
+                                                    "\xe4\xb8\xad\xe6\x96\x87\xe6\xb5\x8b\xe8\xaf\x95"
+                                                    "\xe4\xb8\xad\xe6\x96\x87\xe6\xb5\x8b\xe8\xaf\x95\\x01end\"\n"},
+        };
+        for(BoundaryCase const& bc : cases)
+        {
+            RYML_TRACE_FMT("expected={}", bc.expected);
+            Tree t;
+            t.rootref().set_val(bc.raw);
+            test_emit_yaml_same_ints_(t, bc.expected);
+            Tree rt = parse_in_arena(to_csubstr(bc.expected));
+            EXPECT_EQ(rt.rootref().val(), bc.raw);
+        }
+    }
+
+    // Invalid UTF-8 lead bytes immediately followed by a control byte:
+    // the invalid lead byte passes through raw while the following control byte is escaped
+    {
+        struct InvalidLeadCtrlCase { const char *raw; const char *expected; };
+        const InvalidLeadCtrlCase cases[] = {
+            {"a\xc2\x01""b",     "\"a\xc2\\x01b\"\n"},
+            {"a\xc2\x7f""b",     "\"a\xc2\\x7Fb\"\n"},
+            {"a\xe2\x80\x01""b", "\"a\xe2\x80\\x01b\"\n"},
+            {"a\xef\xbb\x01""b", "\"a\xef\xbb\\x01b\"\n"},
+        };
+        for(InvalidLeadCtrlCase const& ic : cases)
+        {
+            RYML_TRACE_FMT("expected={}", ic.expected);
+            Tree t;
+            t.rootref().set_val(to_csubstr(ic.raw));
+            test_emit_yaml_same_ints_(t, ic.expected);
+            Tree rt = parse_in_arena(to_csubstr(ic.expected));
+            EXPECT_EQ(rt.rootref().val(), to_csubstr(ic.raw));
+        }
+    }
+
+    // Printable UTF-8 sequences sharing lead bytes (0xC2, 0xE2, 0xEF) and truncated/invalid UTF-8 pass through unchanged
+    {
+        const std::string passthrough_cases[] = {
+            "a\xc2\xa0""b",          // U+00A0 NBSP
+            "a\xc2\xa9""b",          // U+00A9 copyright
+            "a\xe2\x80\x94""b",      // U+2014 em-dash (0xE2 0x80 ...)
+            "a\xe2\x9c\x85""b",      // U+2705 check mark (0xE2 ...)
+            "a\xef\xbb\xbe""b",      // U+FEFE (0xEF 0xBB ...)
+            "a\xef\xbf\xbd""b",      // U+FFFD replacement char (0xEF 0xBF ...)
+            "a\xef\xa4\x80""b",      // U+F900 (0xEF ...)
+            "0123456789abcdef0123456789abcde\xe2\x80\x94""0123456789abcdef0123456789abcdef", // UTF-8 straddling 32-byte chunk boundary
+            "a\xc2",                 // truncated 0xC2 at end
+            "a\xc2""b",              // invalid 0xC2 followed by ASCII
+            "a\xe2\x80",             // truncated 0xE2 0x80 at end
+            "a\xef\xbf",             // truncated 0xEF 0xBF at end
+        };
+        for(std::string const& s : passthrough_cases)
+        {
+            RYML_TRACE_FMT("passthrough={}", escaped_scalar(to_csubstr(s)));
+            Tree t;
+            t.rootref().set_map(FLOW_SL);
+            t.rootref()["k"].set_val(to_csubstr(s), VAL_DQUO);
+            const std::string expected = "{k: \"" + s + "\"}";
+            test_emit_yaml_same_ints_(t, expected);
+            EXPECT_TRUE(scalar_style_query_squo(to_csubstr(s)));
+        }
     }
 }
 
