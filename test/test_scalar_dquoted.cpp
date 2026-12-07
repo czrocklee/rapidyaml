@@ -966,8 +966,8 @@ TEST(double_quoted, emit_control_and_nonprintable_chars)
             EXPECT_EQ(rt.rootref().first_child().key(), to_csubstr(key_str));
             EXPECT_EQ(rt.rootref().first_child().val(), to_csubstr(val_str));
         }
-        // Flow map with auto-selected style (for non-TAB/LF control chars)
-        if(cp != 0x09u && cp != 0x0au && cp != 0x0du)
+        // Flow map with auto-selected style (for non-TAB/LF control chars, including CR)
+        if(cp != 0x09u && cp != 0x0au)
         {
             Tree t;
             t.rootref().set_map(FLOW_SL);
@@ -1066,6 +1066,7 @@ TEST(double_quoted, emit_control_and_nonprintable_chars)
         const BoundaryCase cases[] = {
             {csubstr(nul1, 1),                      "\"\\0\"\n"},
             {csubstr("\x01"),                       "\"\\x01\"\n"},
+            {csubstr("\r"),                         "\"\\r\"\n"},
             {csubstr("\x7f"),                       "\"\\x7F\"\n"},
             {csubstr("a\xc2\x85 b"),                "\"a\\N b\"\n"},
             {csubstr("a\xe2\x80\xa8 b"),            "\"a\\L b\"\n"},

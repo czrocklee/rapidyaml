@@ -36,11 +36,13 @@ C4_ALWAYS_INLINE bool squo_chunk_needs_check_(const char *p) noexcept
 
 // Whether the character starting at s[i] (whose first byte is c) can
 // only be written as an escape sequence, ie in a double-quoted
-// scalar. Keep in sync with detail::emit_scalar_dquo_().
+// scalar. This includes CR: outside double quotes it is a line break,
+// which parsers normalize away. Keep in sync with
+// detail::emit_scalar_dquo_().
 bool needs_escape_(csubstr s, size_t i, uint8_t c) noexcept
 {
     if(c < UINT8_C(0x20))
-        return c != '\t' && c != '\n' && c != '\r';
+        return c != '\t' && c != '\n';
     if(c == UINT8_C(0x7f))
         return true;
     if(c == UINT8_C(0xc2)) // U+0080..U+009F
