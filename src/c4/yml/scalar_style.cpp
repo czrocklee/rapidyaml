@@ -8,6 +8,8 @@
 #include "c4/yml/error.hpp"
 #endif
 
+#include <cstring>
+
 
 namespace c4 {
 namespace yml {
@@ -115,6 +117,15 @@ bool scalar_style_query_plain_flow(csubstr scalar) noexcept
 }
 
 
+namespace {
+enum : size_t { // NOLINT
+    /** scalar_style_query_plain_block() finds the first ':' or '#'
+     * with memchr() in scalars of this many bytes or more. In shorter
+     * ones the loop is faster. */
+    plain_memchr_min_len_ = 32,
+};
+} // namespace
+
 bool scalar_style_query_plain_block(csubstr scalar) noexcept
 {
     // see https://www.yaml.info/learn/quote.html#noplain
@@ -137,8 +148,22 @@ bool scalar_style_query_plain_block(csubstr scalar) noexcept
             return false;
         break;
     }
-    // bulk
-    for(size_t i = 1; i + 1 < scalar.len; ++i)
+    // bulk: only ':' and '#' need a closer look. In long scalars the
+    // loop starts at the first of them, which memchr() finds faster.
+    size_t i = 1;
+    const size_t end = scalar.len - 1u; // the index of the last character
+    if(scalar.len >= plain_memchr_min_len_)
+    {
+        const char *bulk = scalar.str + 1;
+        size_t n = end - 1u; // the bytes between the first and the last
+        if(const void *p = std::memchr(bulk, ':', n))
+            n = static_cast<size_t>(static_cast<const char*>(p) - bulk);
+        if(const void *p = std::memchr(bulk, '#', n))
+            n = static_cast<size_t>(static_cast<const char*>(p) - bulk);
+        i += n;
+    }
+    // with i + 1 < scalar.len, GCC keeps two counters in this loop
+    for( ; i < end; ++i)
     {
         switch(scalar.str[i])
         {

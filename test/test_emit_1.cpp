@@ -527,6 +527,52 @@ TEST(emit, null_ints)
 
 //-----------------------------------------------------------------------------
 
+TEST(scalar_style, plain_block_colon_and_hash)
+{
+    // ':' and '#' at each position of the bulk, alone and followed by
+    // another one, in scalars of 24 to 48 bytes: from 32 bytes on, the
+    // loop starts at the first of them
+    for(size_t len = 24; len <= 48; ++len)
+    {
+        for(size_t i = 1; i + 3 <= len; ++i)
+        {
+            RYML_TRACE_FMT("len={} i={}", len, i);
+            std::string s(len, 'a');
+            auto plain = [&]{ return scalar_style_query_plain_block(to_csubstr(s)); };
+            s[i] = ':';
+            EXPECT_TRUE(plain());
+            s[i + 1] = ' ';
+            EXPECT_FALSE(plain());
+            s[i + 1] = 'a';
+            s[i] = '#';
+            EXPECT_TRUE(plain());
+            s[i - 1] = ' ';
+            EXPECT_FALSE(plain());
+            s[i - 1] = 'a';
+            // a valid ':' or '#', then an invalid one before the end
+            const size_t j = len - 3u;
+            if(i + 1 < j)
+            {
+                for(const char c : {':', '#'})
+                {
+                    s[i] = c;
+                    EXPECT_TRUE(plain());
+                    s[j] = ':';
+                    s[j + 1] = ' ';
+                    EXPECT_FALSE(plain());
+                    s[j] = ' ';
+                    s[j + 1] = '#';
+                    EXPECT_FALSE(plain());
+                    s[j] = 'a';
+                    s[j + 1] = 'a';
+                }
+            }
+            if(testing::Test::HasFailure())
+                return;
+        }
+    }
+}
+
 TEST(emit_block_seq, ambiguous_plain_emitted_as_squo)
 {
     EXPECT_EQ(scalar_style_query_plain_flow(": odd"), false);
