@@ -7,6 +7,9 @@
 #ifndef C4_YML_ERROR_HPP_
 #include "c4/yml/error.hpp"
 #endif
+#ifndef C4_YML_DETAIL_SWAR_HPP_
+#include "c4/yml/detail/swar.hpp"
+#endif
 
 
 namespace c4 {
@@ -72,7 +75,26 @@ C4_ALWAYS_INLINE bool squo_char_ok_(csubstr scalar, size_t i) noexcept
 
 bool scalar_style_query_squo(csubstr scalar) noexcept
 {
-    for(size_t i = 0; i < scalar.len; ++i)
+    size_t i = 0;
+    // shorter scalars are checked faster one byte at a time
+    if(scalar.len >= detail::swar_min_len_)
+    {
+        while(i + detail::swar_size_ <= scalar.len)
+        {
+            // skip a whole word when none of its bytes needs a closer look
+            const detail::swar_word_type mask = detail::swar_squo_mask_(scalar.str + i);
+            if C4_LIKELY(!mask)
+            {
+                i += detail::swar_size_;
+                continue;
+            }
+            const size_t end = i + detail::swar_size_;
+            for(i += detail::swar_first_(mask); i < end; ++i)
+                if(!squo_char_ok_(scalar, i))
+                    return false;
+        }
+    }
+    for( ; i < scalar.len; ++i)
         if(!squo_char_ok_(scalar, i))
             return false;
     return true;

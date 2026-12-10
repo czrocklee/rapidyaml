@@ -1058,6 +1058,70 @@ TEST(double_quoted, emit_nonprintable_chars)
     }
 }
 
+TEST(double_quoted, emit_nonprintable_chars_at_each_position)
+{
+    // scalars of 16 bytes or more are scanned one word (8 or 4 bytes)
+    // at a time, and the remaining bytes one at a time. Put each
+    // character at each position of scalars of up to 33 bytes, so that
+    // it is also split across two words, and is in the bytes after the
+    // last word.
+    struct PosCase { csubstr raw; csubstr esc; bool squo; };
+    const PosCase cases[] = {
+        {"\x01", "\\x01", false},
+        {"\r", "\\r", false},
+        {"\x7f", "\\x7f", false},
+        {"\xc2\x80", "\\x80", false},
+        {"\xc2\x9f", "\\x9f", false},
+        {"\xef\xbf\xbe", "\\ufffe", false},
+        {"\xef\xbf\xbf", "\\uffff", false},
+        {"\"", "\\\"", true},
+        {"\\", "\\\\", true},
+        {"\n", "\\n", true},
+        {" \n", " \\n", false},
+        {"\n\t", "\\n\t", false},
+        {"\t", "\t", true},
+        // printable characters sharing a lead byte with one of the above
+        {"\xc2\x85", "\xc2\x85", true},
+        {"\xc2\xa0", "\xc2\xa0", true},
+        {"\xef\xbf\xbd", "\xef\xbf\xbd", true},
+        // the byte after one which is flagged may be flagged too, when
+        // it is one more than the value tested for
+        {"\x01 ", "\\x01 ", false},
+        {"\x7f~", "\\x7f~", false},
+        {"\"#", "\\\"#", true},
+        {"\\]", "\\\\]", true},
+        {"\xc2\xa0\xc3\xa9", "\xc2\xa0\xc3\xa9", true},
+        {"\xef\xbc\x8c\xee\x80\x80", "\xef\xbc\x8c\xee\x80\x80", true},
+        // several characters to escape, close to each other
+        {"\x01\xc2\x80\xef\xbf\xbe\"\\", "\\x01\\x80\\ufffe\\\"\\\\", false},
+        {"\xef\xbf\xbe\xef\xbf\xbf", "\\ufffe\\uffff", false},
+        {"\"#\\]\x7f~", "\\\"#\\\\]\\x7f~", false},
+    };
+    for(PosCase const& pc : cases)
+    {
+        for(size_t len = pc.raw.len; len <= 33u; ++len)
+        {
+            for(size_t pos = 0; pos + pc.raw.len <= len; ++pos)
+            {
+                const size_t after = len - pos - pc.raw.len;
+                std::string raw(pos, 'a');
+                raw.append(pc.raw.str, pc.raw.len);
+                raw.append(after, 'b');
+                std::string expected = "\"" + std::string(pos, 'a');
+                expected.append(pc.esc.str, pc.esc.len);
+                expected += std::string(after, 'b') + "\"\n";
+                RYML_TRACE_FMT("raw={} len={} pos={}", escaped_scalar(pc.raw), len, pos);
+                EXPECT_EQ(scalar_style_query_squo(to_csubstr(raw)), pc.squo);
+                Tree t;
+                t.rootref().set_val(to_csubstr(raw), VAL_DQUO);
+                test_emit_yaml_same_ints_(t, expected);
+                if(testing::Test::HasFailure())
+                    return;
+            }
+        }
+    }
+}
+
 } // namespace yml
 } // namespace c4
 
